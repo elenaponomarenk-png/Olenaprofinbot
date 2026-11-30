@@ -52,17 +52,8 @@ def menu_buttons():
 
 
 def advent_label():
-    """Напис на кнопці календаря: до 1 грудня скільки днів лишилось, у грудні номер віконця (за Києвом).
-    Оновлюється щоразу, коли агент надсилає нижнє меню."""
-    today = datetime.now(config.TZ).date()
-    start = datetime(T.ADVENT_YEAR, 12, 1).date()
-    left = (start - today).days
-    if left > 0:
-        a, b = left % 10, left % 100
-        word = "день" if a == 1 and b != 11 else "дні" if 2 <= a <= 4 and not 12 <= b <= 14 else "днів"
-        return T.BTN_ADVENT_LEFT.format(n=left, word=word)
-    if today.year == T.ADVENT_YEAR and today.month == 12:
-        return T.BTN_ADVENT_DAY.format(n=today.day)
+    """Напис на кнопці календаря. Без кількості днів: Telegram оновлює кнопку лише разом з меню,
+    тож число застарівало (Олена вирішила прибрати). Дні видно всередині календаря."""
     return T.BTN_ADVENT
 
 
