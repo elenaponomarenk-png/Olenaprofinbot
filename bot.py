@@ -801,6 +801,11 @@ def tip_markup(kind):
     if kind == "calc":
         return kb([[(T.BTN_TIP_PENSION, "calc:pension"), (T.BTN_TIP_KIDS, "calc:kids")],
                    [(T.BTN_TIP_SAVE, "calc:save")], [(T.BTN_CONSULT, "write:tip")], off])
+    if kind == "calcapp":  # кнопки відкривають мінізастосунок на потрібній вкладці
+        return kb([[(T.BTN_CALC_SAVE, "app:save")], [(T.BTN_CALC_PENSION, "app:pension")],
+                   [(T.BTN_CALC_KIDS, "app:kids")], off])
+    if kind == "time":
+        return kb([[(T.BTN_CALC_PENSION, "app:pension")], [(T.BTN_CONSULT, "write:tip")], off])
     if kind == "channel":
         return kb([[(T.BTN_TIP_CHANNEL, T.TIP_CHANNEL_URL)], off])
     if kind == "goal":
