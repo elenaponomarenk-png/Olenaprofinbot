@@ -94,6 +94,21 @@ def result(kind, uid):
                                   paid=money(paid), cap=money(cap), rate=T.CALC_RATE, index=T.CALC_INDEX)
 
 
+def from_link(src):
+    """«calc-c-p-35-60-1000-15000» з посилання ?start= → JSON як від мінізастосунку, або ""."""
+    parts = src.split("-")
+    kinds = {"p": "pension", "k": "kids", "s": "save"}
+    if len(parts) < 4 or parts[0] != "calc" or parts[1] not in ("c", "s") or parts[2] not in kinds:
+        return ""
+    kind = kinds[parts[2]]
+    keys = [k for k, *_ in STEPS[kind] if k != "monthly"] + ["monthly", "goal"]
+    nums = parts[3:]
+    if len(nums) != len(keys) or not all(n.isdigit() for n in nums):
+        return ""
+    data = dict(zip(keys, (int(n) for n in nums)), kind=kind, action="consult" if parts[1] == "c" else "save")
+    return json.dumps(data)
+
+
 def from_webapp(uid, raw):
     """Цифри з мінізастосунку: перевіряємо кожну і зберігаємо як звичайні відповіді.
     Повертає (вид розрахунку або "", що натиснула людина: "consult" чи "save", мета в грн або 0)."""
