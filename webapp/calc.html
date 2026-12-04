@@ -305,9 +305,18 @@ function goDone(on) {
   if (on) { doneMode = true; go.textContent = "✓ Готово"; return; }
   doneTimer = setTimeout(() => { doneMode = false; go.textContent = GO_TEXT; }, 400);
 }
+// Порядок чисел у посиланні для агента (коли мінізастосунок відкрито кнопкою під повідомленням)
+const ORDER = { pension: ["age", "retire"], kids: ["child_age", "target"], save: ["years"] };
 function send(action) {
   const o = current(); o.action = action;
-  if (tg && tg.sendData) tg.sendData(JSON.stringify(o)); // агент сам перевірить цифри і перерахує
+  // Відкрито з нижнього меню: sendData працює. Відкрито кнопкою під повідомленням (є query_id): sendData
+  // Telegram не дозволяє, тому передаємо цифри агенту посиланням ?start=calc-...
+  const inline = tg && tg.initDataUnsafe && tg.initDataUnsafe.query_id;
+  if (tg && tg.sendData && !inline) { tg.sendData(JSON.stringify(o)); return; }
+  const nums = ORDER[kind].map(k => o[k]).concat([o.monthly, o.goal || 0]);
+  const link = `https://t.me/${BOT}?start=calc-${action === "consult" ? "c" : "s"}-${kind[0]}-${nums.join("-")}`;
+  if (tg && tg.openTelegramLink) { tg.openTelegramLink(link); setTimeout(() => tg.close(), 300); }
+  else window.location.href = link;
 }
 go.onclick = () => {
   if (doneMode) {

@@ -193,9 +193,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     src = context.args[0] if context.args else ""
     src = src if SRC_OK.match(src) else ""
-    is_new = db.touch_user(u.id, u.full_name, u.username or "", src)
+    label = "kalkuliator" if src.startswith("calc-") else src  # цифри з калькулятора не показуємо як джерело
+    is_new = db.touch_user(u.id, u.full_name, u.username or "", label)
     state(u.id, "")
-    db.log_ev(u.id, "start", src)  # джерело: хто, яке слово, коли (для /dzherela і звіту)
+    db.log_ev(u.id, "start", label)  # джерело: хто, яке слово, коли (для /dzherela і звіту)
     if src in T.DOORS:  # «двері»: своє привітання замість загального (в after_start)
         if is_new and not config.is_admin(u.id):
             total, _, _ = db.stats()
@@ -205,7 +206,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                    kb_bottom(u.id), T.PHOTOS.get("welcome"))
         total, _, _ = db.stats()
         if not config.is_admin(u.id):
-            await notify_admins(context.bot, T.ADMIN_NEW_USER.format(who=who(u), src=esc(src or "напряму"), total=total))
+            await notify_admins(context.bot, T.ADMIN_NEW_USER.format(who=who(u), src=esc(label or "напряму"), total=total))
     else:
         await update.message.reply_text(T.WELCOME_BACK.format(name=esc(u.first_name)), parse_mode=HTML,
                                         reply_markup=kb_bottom(u.id))
@@ -221,7 +222,7 @@ async def after_start(context, chat_id, uid, src, is_new):
         return
     if (is_new or src == "gift") and T.GIFT_FILE:
         await send_gift(context.bot, chat_id, uid)
-    elif (is_new or src == "gift") and T.GIFT_CALC and src != "test":  # з тесту одразу тест, без подарунка
+    elif (is_new or src == "gift") and T.GIFT_CALC and src != "test" and not src.startswith("calc-"):  # з тесту одразу тест, без подарунка
         # подарунок-розрахунок: якщо мінізастосунку ще немає, кнопка відкриває розрахунки в чаті
         markup = None if config.WEBAPP_URL else kb([[(T.BTN_CALC_PENSION, "calc:pension")]])
         await context.bot.send_message(chat_id, T.GIFT_CALC, parse_mode=HTML, reply_markup=markup)
@@ -235,6 +236,12 @@ async def after_start(context, chat_id, uid, src, is_new):
         await ask_start(chat_id, context, uid)
     elif src == "about":
         await show_about(chat_id, context, uid)
+    elif src.startswith("calc-"):  # цифри з мінізастосунку, відкритого кнопкою під повідомленням
+        kind, action, goal = calc.from_webapp(uid, calc.from_link(src))
+        if kind:
+            await calc_finish(_ChatMsg(context.bot, chat_id), uid, kind, goal)
+            if action == "consult":
+                await ask_start(chat_id, context, uid, f"calc_{kind}")
     elif src == "test":
         await quiz_intro(context, chat_id, uid)
     elif src == "calc":
@@ -468,6 +475,15 @@ async def calc_answer(msg, context, uid, st):
                              reply_markup=kb([[(T.BTN_BACK, "calc"), (T.BTN_HOME, "home")]]))
         return
     await calc_finish(msg, uid, kind)
+
+
+class _ChatMsg:
+    """Щоб calc_finish працював і без повідомлення людини (коли цифри прийшли посиланням ?start=calc-...)."""
+    def __init__(self, bot, chat_id):
+        self.bot, self.chat_id = bot, chat_id
+
+    async def reply_text(self, text, **k):
+        return await self.bot.send_message(self.chat_id, text, **k)
 
 
 async def calc_finish(msg, uid, kind, goal=0):
