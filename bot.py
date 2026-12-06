@@ -578,6 +578,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         n = int(db.kv(f"tip_n:{uid}") or 0)
         if n < len(tips_all()):
             db.kv(f"tip_n:{uid}", n + 1)
+            db.kv(f"tip_last:{uid}", datetime.now(config.TZ).strftime("%Y-%m-%d"))  # наступний через TIPS_EVERY_DAYS
             await send_tip(context.bot, chat_id, n, uid)
         else:
             await context.bot.send_message(chat_id, T.TIP_NO_MORE, reply_markup=kb_bottom(uid))
@@ -884,8 +885,19 @@ async def show_tips_admin(bot, chat_id):
                                                        base=len(T.TIPS)), parse_mode=HTML, reply_markup=kb(rows))
 
 
+def tip_last_day(uid):
+    """Коли людина востаннє отримала корисний текст (дата за Києвом) або None."""
+    d = db.kv(f"tip_last:{uid}")
+    if d:
+        return datetime.strptime(d, "%Y-%m-%d").date()
+    with db.conn() as c:  # для тих, хто отримував тексти до версії 5.1
+        r = c.execute("SELECT MAX(at) FROM events WHERE user_id=? AND ev='tip'", (uid,)).fetchone()
+    return datetime.fromtimestamp(r[0], config.TZ).date() if r and r[0] else None
+
+
 async def tips_job(context):
-    """Раз на день о TIPS_HOUR за Києвом: кожному наступний текст серії (не в день «Старт», не тим, хто вимкнув)."""
+    """Раз на день о TIPS_HOUR за Києвом: кожному, кому настав час (раз на TIPS_EVERY_DAYS днів), наступний текст серії.
+    Не в день «Старт», не тим, хто вимкнув."""
     now = datetime.now(config.TZ)
     if now.hour < T.TIPS_HOUR:
         return
@@ -905,7 +917,11 @@ async def tips_job(context):
         n = int(db.kv(f"tip_n:{uid}") or 0)
         if n >= len(items):
             continue
+        last = tip_last_day(uid)
+        if last and (now.date() - last).days < T.TIPS_EVERY_DAYS:
+            continue
         db.kv(f"tip_n:{uid}", n + 1)
+        db.kv(f"tip_last:{uid}", day)
         try:
             await send_tip(context.bot, uid, n, uid)
             sent += 1
