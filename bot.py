@@ -506,7 +506,7 @@ async def show_admin(chat_id, context, edit_msg=None):
     text = T.ADMIN_MENU.format(total=total, week=week, sources=sources)
     rows = [[(T.BTN_BROADCAST, "bc"), (T.BTN_REPORT, "report")], [(T.BTN_WHO, "who")],
             [(T.BTN_CALC_LIST, "calcs"), (T.BTN_TIPS, "tips")],
-            [(T.BTN_STATS, "adm")]]
+            [(T.BTN_POLLS, "polls"), (T.BTN_STATS, "adm")]]
     if launch:
         rows = launch.admin_rows() + rows
     markup = kb(rows)
@@ -588,6 +588,22 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(chat_id, T.TIP_OFF_DONE, reply_markup=kb_bottom(uid))
     elif data.startswith("goal:") and data[5:] in T.GOALS:
         await on_goal(context, chat_id, uid, data[5:])
+    elif data.startswith("pl:"):
+        await poll_answer(context, q, uid, data)
+    elif config.is_admin(uid) and data == "polls":
+        await show_polls_admin(context.bot, chat_id)
+    elif config.is_admin(uid) and data == "poll_new":
+        state(uid, "poll_q")
+        await context.bot.send_message(chat_id, T.POLL_ASK_Q, reply_markup=kb([[(T.BTN_CANCEL, "poll_no")]]))
+    elif config.is_admin(uid) and data == "poll_go":
+        await poll_broadcast(context, chat_id, uid)
+    elif config.is_admin(uid) and data == "poll_no":
+        state(uid, "")
+        db.kv(f"poll_draft:{uid}", "")
+        await context.bot.send_message(chat_id, T.POLL_CANCELLED, reply_markup=kb_bottom(uid))
+    elif config.is_admin(uid) and data.startswith("poll_res:"):
+        for part in poll_results_texts(data[9:]):
+            await context.bot.send_message(chat_id, part, parse_mode=HTML, disable_web_page_preview=True)
     elif config.is_admin(uid) and data == "tips":
         await show_tips_admin(context.bot, chat_id)
     elif config.is_admin(uid) and data == "tip_add":
@@ -722,6 +738,31 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text(T.TIP_ADDED.format(n=n), reply_markup=kb([[(T.BTN_TIPS, "tips")]]))
         return
 
+    # 3б) Власниця створює опитування: запитання, потім варіанти, потім прев'ю
+    if config.is_admin(uid) and st == "poll_q":
+        if not text.strip():
+            await msg.reply_text(T.POLL_ASK_Q)
+            return
+        db.kv(f"poll_draft:{uid}", json.dumps({"q": text.strip()}, ensure_ascii=False))
+        state(uid, "poll_opts")
+        await msg.reply_text(T.POLL_ASK_OPTS.format(max=T.POLL_MAX_OPTS), reply_markup=kb([[(T.BTN_CANCEL, "poll_no")]]))
+        return
+    if config.is_admin(uid) and st == "poll_opts":
+        opts = [o.strip() for o in text.split("\n") if o.strip()]
+        if not 2 <= len(opts) <= T.POLL_MAX_OPTS or any(len(o) > 60 for o in opts):
+            await msg.reply_text(T.POLL_BAD_OPTS.format(max=T.POLL_MAX_OPTS), reply_markup=kb([[(T.BTN_CANCEL, "poll_no")]]))
+            return
+        draft = json.loads(db.kv(f"poll_draft:{uid}") or "{}")
+        draft["opts"] = opts
+        db.kv(f"poll_draft:{uid}", json.dumps(draft, ensure_ascii=False))
+        state(uid, "poll_ready")
+        await context.bot.send_message(chat_id, T.POLL_TEXT.format(q=esc(draft.get("q", ""))), parse_mode=HTML,
+                                       reply_markup=poll_markup("0", opts))
+        n = len([i for i in db.active_ids() if not config.is_admin(i)])
+        await msg.reply_text(T.POLL_PREVIEW.format(n=n),
+                             reply_markup=kb([[(T.BTN_POLL_SEND, "poll_go")], [(T.BTN_CANCEL, "poll_no")]]))
+        return
+
     # 3) Власниця готує розсилку: показуємо прев'ю
     if config.is_admin(uid) and st == "bc_wait":
         db.kv(f"bc_src:{uid}", f"{chat_id}:{msg.message_id}")
@@ -795,6 +836,133 @@ async def broadcast(context, chat_id, uid):
             fail += 1
         await asyncio.sleep(0.06)
     await context.bot.send_message(chat_id, T.BC_DONE.format(ok=ok, fail=fail), reply_markup=kb_bottom(uid))
+
+
+# ================== «📊 Опитування» ==================
+
+def poll_get(pid):
+    raw = db.kv(f"poll:{pid}")
+    return json.loads(raw) if raw else None
+
+
+def poll_markup(pid, opts):
+    return kb([[(o, f"pl:{pid}:{i}")] for i, o in enumerate(opts)])
+
+
+async def show_polls_admin(bot, chat_id):
+    pid = db.kv("poll_last") or ""
+    p = poll_get(pid) if pid else None
+    if p:
+        n = len(db.kv_prefix(f"poll_ans:{pid}:"))
+        last = T.POLL_ADMIN_LAST.format(q=esc(p["q"]), n=n, sent=p.get("sent", 0))
+    else:
+        last = T.POLL_ADMIN_NONE
+    rows = [[(T.BTN_POLL_NEW, "poll_new")]]
+    if p:
+        rows.append([(T.BTN_POLL_RES, f"poll_res:{pid}")])
+    rows.append([(T.BTN_BACK, "adm")])
+    await bot.send_message(chat_id, T.POLL_ADMIN.format(last=last), parse_mode=HTML, reply_markup=kb(rows))
+
+
+async def poll_broadcast(context, chat_id, uid):
+    draft = json.loads(db.kv(f"poll_draft:{uid}") or "{}")
+    if state(uid) != "poll_ready" or not draft.get("opts"):
+        await context.bot.send_message(chat_id, T.POLL_CANCELLED)
+        return
+    state(uid, "")
+    db.kv(f"poll_draft:{uid}", "")  # одразу: повторне натискання нічого не розішле
+    pid = str(int(db.kv("poll_n") or 0) + 1)
+    db.kv("poll_n", pid)
+    draft["at"] = int(datetime.now(config.TZ).timestamp())
+    db.kv(f"poll:{pid}", json.dumps(draft, ensure_ascii=False))
+    db.kv("poll_last", pid)
+    text, markup = T.POLL_TEXT.format(q=esc(draft["q"])), poll_markup(pid, draft["opts"])
+    ok = fail = 0
+    for target in db.active_ids():
+        if config.is_admin(target):
+            continue
+        try:
+            await context.bot.send_message(target, text, parse_mode=HTML, reply_markup=markup)
+            ok += 1
+        except Forbidden:
+            db.set_blocked(target)
+            fail += 1
+        except Exception as e:
+            log.warning("poll %s: %s", target, e)
+            fail += 1
+        await asyncio.sleep(0.06)
+    draft["sent"] = ok
+    db.kv(f"poll:{pid}", json.dumps(draft, ensure_ascii=False))
+    await context.bot.send_message(chat_id, T.POLL_DONE.format(ok=ok, fail=fail), reply_markup=kb_bottom(uid))
+
+
+async def poll_answer(context, q, uid, data):
+    parts = data.split(":")
+    if len(parts) != 3 or not parts[2].isdigit():
+        return
+    pid, i = parts[1], int(parts[2])
+    if pid == "0":  # прев'ю у власниці: нічого не записуємо
+        return
+    p = poll_get(pid)
+    if not p or i >= len(p["opts"]):
+        await context.bot.send_message(q.message.chat_id, T.POLL_GONE)
+        return
+    markup = kb([[(T.BTN_POLL_CALC, "calc")], [(T.BTN_CONSULT, "write:poll")], [(T.BTN_HOME, "home")]])
+    if db.kv(f"poll_ans:{pid}:{uid}") is not None:
+        await context.bot.send_message(q.message.chat_id, T.POLL_ALREADY, reply_markup=markup)
+        return
+    db.kv(f"poll_ans:{pid}:{uid}", i)
+    db.log_ev(uid, "poll", f"{pid}:{i}")
+    a = p["opts"][i]
+    text = T.POLL_THANKS.format(q=esc(p["q"]), a=esc(a))
+    try:
+        await q.message.edit_text(text, parse_mode=HTML, reply_markup=markup)
+    except Exception:
+        await context.bot.send_message(q.message.chat_id, text, parse_mode=HTML, reply_markup=markup)
+    if config.is_admin(uid):
+        return
+    u = db.user(uid) or {}
+    nick = u.get("username")
+    contact = f"@{esc(nick)}" if nick else f'<a href="tg://user?id={uid}">{T.ADMIN_WRITE_LINK}</a>'
+    for adm in config.ADMIN_IDS:
+        try:
+            m = await context.bot.send_message(adm, T.ADMIN_POLL_ANSWER.format(who=who(u), a=esc(a), q=esc(p["q"]),
+                                                                            contact=contact), parse_mode=HTML)
+            db.kv(f"q:{m.message_id}", uid)
+        except Exception as e:
+            log.warning("poll answer to admin: %s", e)
+
+
+def poll_results_texts(pid):
+    p = poll_get(pid)
+    if not p:
+        return [T.POLL_ADMIN_NONE]
+    answers = {}
+    for key, val in db.kv_prefix(f"poll_ans:{pid}:"):
+        if str(val).isdigit():
+            answers.setdefault(int(val), []).append(int(key.rsplit(":", 1)[1]))
+    n = sum(len(v) for v in answers.values())
+    lines = [T.POLL_RES_HEAD.format(q=esc(p["q"]), n=n, sent=p.get("sent", 0))]
+    for i, o in enumerate(p["opts"]):
+        c = len(answers.get(i, []))
+        lines.append(T.POLL_RES_OPT.format(a=esc(o), c=c, pct=round(c * 100 / n) if n else 0))
+    for i, o in enumerate(p["opts"]):
+        people = []
+        for uid in answers.get(i, []):
+            u = db.user(uid) or {"name": str(uid)}
+            nick = u.get("username")
+            contact = f"@{esc(nick)}" if nick else f'<a href="tg://user?id={uid}">{T.ADMIN_WRITE_LINK}</a>'
+            people.append(f"{esc(u.get('name') or '')} {contact}")
+        if people:
+            lines.append(T.POLL_RES_WHO.format(a=esc(o), people="\n".join(people)))
+    parts, cur = [], ""
+    for line in lines:  # повідомлення в Telegram до 4096 знаків
+        if len(cur) + len(line) > 3800:
+            parts.append(cur)
+            cur = ""
+        cur += line + "\n"
+    parts.append(cur)
+    return parts
 
 
 # ================== «📚 Корисне»: серія текстів по одному на день ==================
