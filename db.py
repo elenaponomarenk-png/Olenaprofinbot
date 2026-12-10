@@ -80,6 +80,13 @@ def kv(key, value=None):
         return value
 
 
+def kv_prefix(prefix):
+    """Усі пари ключ-значення, де ключ починається з prefix (наприклад, відповіді на опитування)."""
+    with conn() as c:
+        return [tuple(r) for r in c.execute("SELECT key, value FROM kv WHERE substr(key, 1, ?)=?",
+                                            (len(prefix), prefix)).fetchall()]
+
+
 def log_ev(uid, ev, extra=""):
     with conn() as c:
         c.execute("INSERT INTO events (user_id, ev, extra, at) VALUES (?,?,?,?)", (uid, ev, extra, int(time.time())))
