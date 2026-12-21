@@ -1101,6 +1101,47 @@ async def tips_job(context):
     log.info("tips sent: %s", sent)
 
 
+# ================== нагадування через місяць після розрахунку ==================
+
+async def recalc_job(context):
+    """Раз на день о RECALC_HOUR: тим, хто рахував RECALC_DAYS днів тому і після того не записався, один раз нагадування."""
+    now = datetime.now(config.TZ)
+    if now.hour < T.RECALC_HOUR:
+        return
+    day = now.strftime("%Y-%m-%d")
+    if db.kv("recalc_day") == day:
+        return
+    db.kv("recalc_day", day)  # ДО відправки: після перезапуску повтору не буде
+    border = int(now.timestamp()) - T.RECALC_DAYS * 86400
+    with db.conn() as c:
+        rows = c.execute(
+            "SELECT e.user_id, e.ev, e.at FROM events e JOIN users u ON u.user_id=e.user_id "
+            "WHERE e.ev IN ('calc_save','calc_pension','calc_kids') AND COALESCE(u.blocked,0)=0 "
+            "AND e.at=(SELECT MAX(at) FROM events WHERE user_id=e.user_id "
+            "AND ev IN ('calc_save','calc_pension','calc_kids'))").fetchall()
+        consulted = {r[0]: r[1] for r in c.execute(
+            "SELECT user_id, MAX(at) FROM events WHERE ev='consult' GROUP BY user_id").fetchall()}
+    sent = 0
+    for uid, ev, at in rows:
+        if at > border or config.is_admin(uid) or db.kv(f"recalc_sent:{uid}"):
+            continue
+        if consulted.get(uid, 0) >= at:  # уже записалась після розрахунку
+            continue
+        db.kv(f"recalc_sent:{uid}", day)  # ДО відправки: кожному лише один раз
+        kind = ev[5:]
+        try:
+            await context.bot.send_message(uid, T.RECALC_TEXT, parse_mode=HTML, reply_markup=kb(
+                [[(T.BTN_RECALC, f"app:{kind}")], [(T.BTN_RECALC_PICK, f"write:calc_{kind}")]]))
+            db.log_ev(uid, "recalc", kind)
+            sent += 1
+        except Forbidden:
+            db.set_blocked(uid)
+        except Exception as e:
+            log.warning("recalc %s: %s", uid, e)
+        await asyncio.sleep(0.06)
+    log.info("recalc sent: %s", sent)
+
+
 # ================== «🧮 Хто рахував» для власниці ==================
 
 def calc_list_texts(days=30, limit=40):
@@ -1333,6 +1374,7 @@ def main():
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & ~filters.COMMAND, on_message))
     app.job_queue.run_repeating(report_job, interval=600, first=60)  # звіт о 9:00, один раз на день
     app.job_queue.run_repeating(tips_job, interval=300, first=90)  # «Корисне» о TIPS_HOUR, один раз на день
+    app.job_queue.run_repeating(recalc_job, interval=300, first=120)  # нагадування через місяць після розрахунку
     app.add_error_handler(on_error)
     webserver.start(config.PORT)  # мінізастосунок «Розрахунки»
     log.info("Агент запускається")
